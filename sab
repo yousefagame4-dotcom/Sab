@@ -1,1 +1,1039 @@
 
+-- ============================================================
+-- Auto Code Redeemer v3
+-- Place in StarterPlayer.StarterPlayerScripts
+-- Detects codes from F9 console (GlobalAnnounce) and on-screen announcements.
+-- Pre-readies when it sees the word "code" anywhere on screen.
+-- ============================================================
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- ============================================================
+-- THEME
+-- ============================================================
+local THEME = {
+	bg = Color3.fromRGB(20, 20, 28),
+	bgLight = Color3.fromRGB(30, 30, 42),
+	accent = Color3.fromRGB(88, 101, 242),
+	accentLight = Color3.fromRGB(120, 130, 255),
+	success = Color3.fromRGB(67, 181, 129),
+	danger = Color3.fromRGB(240, 71, 71),
+	warning = Color3.fromRGB(250, 166, 26),
+	text = Color3.fromRGB(235, 235, 245),
+	textDim = Color3.fromRGB(160, 160, 180),
+	textFaint = Color3.fromRGB(110, 110, 130),
+	toggleOff = Color3.fromRGB(50, 50, 65),
+	toggleOn = Color3.fromRGB(67, 181, 129),
+}
+
+-- ============================================================
+-- CODES — deduplicated
+-- ============================================================
+local CODES = {}
+local codeSet = {}
+
+local BLACKLIST = {
+	["on"] = true, ["off"] = true, ["yes"] = true, ["no"] = true,
+	["true"] = true, ["false"] = true, ["ready"] = true, ["loading"] = true,
+	["welcome"] = true, ["code"] = true, ["codes"] = true, ["redeem"] = true,
+	["new"] = true, ["use"] = true, ["the"] = true, ["for"] = true,
+	["and"] = true, ["free"] = true, ["here"] = true, ["now"] = true,
+	["get"] = true, ["your"] = true, ["this"] = true, ["that"] = true,
+	["with"] = true, ["from"] = true, ["have"] = true, ["will"] = true,
+	["all"] = true, ["can"] = true, ["out"] = true, ["one"] = true,
+	["two"] = true, ["three"] = true, ["first"] = true, ["last"] = true,
+	["menu"] = true, ["settings"] = true, ["type"] = true, ["speed"] = true,
+	["auto"] = true, ["detect"] = true, ["player"] = true, ["status"] = true,
+	["fly"] = true, ["start"] = true, ["stop"] = true, ["up"] = true,
+	["down"] = true, ["left"] = true, ["right"] = true, ["back"] = true,
+	["more"] = true, ["some"] = true, ["like"] = true, ["just"] = true,
+}
+
+local function addCode(code)
+	if typeof(code) ~= "string" then return false end
+	code = code:match("^%s*(.-)%s*$")
+	if #code == 0 then return false end
+	if codeSet[code] then return false end
+	if BLACKLIST[code:lower()] then return false end
+	codeSet[code] = true
+	table.insert(CODES, code)
+	print("[AutoRedeemer] Captured: " .. code .. " (total: " .. #CODES .. ")")
+	return true
+end
+
+_G.AutoRedeemer_Codes = CODES
+_G.AddCode = function(code)
+	if addCode(code) then
+		print("[AutoRedeemer] Added: " .. code)
+	else
+		warn("[AutoRedeemer] Invalid or duplicate")
+	end
+end
+_G.ClearCodes = function()
+	table.clear(CODES)
+	table.clear(codeSet)
+	print("[AutoRedeemer] Cleared")
+end
+_G.GetCodes = function()
+	print("[AutoRedeemer] Codes (" .. #CODES .. "):")
+	for i, c in ipairs(CODES) do print("  [" .. i .. "] " .. c) end
+	return CODES
+end
+
+-- ============================================================
+-- HOOK GlobalAnnounce — Sammy types GlobalAnnounce("CODE") in F9
+-- ============================================================
+local _origAnnounce = rawget(_G, "GlobalAnnounce")
+_G.GlobalAnnounce = function(msg)
+	if typeof(msg) == "string" and #msg > 0 then
+		addCode(msg)
+	end
+	if _origAnnounce and type(_origAnnounce) == "function" then
+		return _origAnnounce(msg)
+	end
+end
+print("[AutoRedeemer] GlobalAnnounce hook installed")
+
+-- ============================================================
+-- SETTINGS
+-- ============================================================
+local autoType = false
+local autoRedeem = false
+local autoDetect = true
+local preReady = true
+local typeSpeed = 0.2
+local TYPE_SPEEDS = { 0.2, 0.4, 0.6 }
+
+-- ============================================================
+-- NET
+-- ============================================================
+local REDEEM_REMOTE_ID = "7d14a912-1040-4867-b005-98838eb9acc4"
+local redeemRemote = nil
+
+task.spawn(function()
+	local ok, Packages = pcall(function() return ReplicatedStorage:WaitForChild("Packages", 10) end)
+	if ok and Packages then
+		local ok2, Net = pcall(function() return require(Packages:WaitForChild("Net", 5)) end)
+		if ok2 and Net then
+			local ok3, remote = pcall(function() return Net:RemoteFunction(REDEEM_REMOTE_ID) end)
+			if ok3 and remote then
+				redeemRemote = remote
+				print("[AutoRedeemer] Net loaded")
+			end
+		end
+	end
+end)
+
+-- ============================================================
+-- GUI HELPERS
+-- ============================================================
+local function corner(parent, radius)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius or 10)
+	c.Parent = parent
+	return c
+end
+
+local function stroke(parent, color, thickness, transparency)
+	local s = Instance.new("UIStroke")
+	s.Color = color or THEME.accent
+	s.Thickness = thickness or 1
+	s.Transparency = transparency or 0.5
+	s.Parent = parent
+	return s
+end
+
+local function gradient(parent, color1, color2, rotation)
+	local g = Instance.new("UIGradient")
+	g.Color = ColorSequence.new(color1, color2)
+	g.Rotation = rotation or 90
+	g.Parent = parent
+	return g
+end
+
+local function padding(parent, top, bottom, left, right)
+	local p = Instance.new("UIPadding")
+	p.PaddingTop = UDim.new(0, top or 8)
+	p.PaddingBottom = UDim.new(0, bottom or 8)
+	p.PaddingLeft = UDim.new(0, left or 8)
+	p.PaddingRight = UDim.new(0, right or 8)
+	p.Parent = parent
+	return p
+end
+
+local function layout(parent, spacing, direction)
+	local l = Instance.new("UIListLayout")
+	l.Padding = UDim.new(0, spacing or 8)
+	l.FillDirection = direction or Enum.FillDirection.Vertical
+	l.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	l.Parent = parent
+	return l
+end
+
+local function makeLabel(text, textSize, color)
+	local l = Instance.new("TextLabel")
+	l.Text = text
+	l.TextSize = textSize or 14
+	l.TextColor3 = color or THEME.text
+	l.Font = Enum.Font.GothamBold
+	l.BackgroundTransparency = 1
+	l.Size = UDim2.new(1, 0, 0, textSize + 6)
+	l.RichText = true
+	return l
+end
+
+local function makeButton(text, textSize)
+	local b = Instance.new("TextButton")
+	b.Text = text
+	b.TextSize = textSize or 14
+	b.TextColor3 = THEME.text
+	b.Font = Enum.Font.GothamBold
+	b.BackgroundColor3 = THEME.bgLight
+	b.Size = UDim2.new(1, 0, 0, 38)
+	b.BorderSizePixel = 0
+	b.AutoButtonColor = true
+	corner(b, 8)
+	stroke(b, THEME.accent, 1, 0.6)
+	return b
+end
+
+-- ============================================================
+-- SCREEN GUI
+-- ============================================================
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "AutoRedeemerGUI"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.Parent = playerGui
+
+-- ============================================================
+-- MAIN PANEL
+-- ============================================================
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.new(0, 340, 0, 420)
+mainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+mainFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+mainFrame.BackgroundColor3 = THEME.bg
+mainFrame.BorderSizePixel = 0
+mainFrame.Parent = screenGui
+corner(mainFrame, 14)
+stroke(mainFrame, THEME.accent, 1.5, 0.3)
+
+-- Title bar
+local titleBar = Instance.new("Frame")
+titleBar.Name = "TitleBar"
+titleBar.Size = UDim2.new(1, 0, 0, 46)
+titleBar.BackgroundColor3 = THEME.bgLight
+titleBar.BorderSizePixel = 0
+
+titleBar.Parent = mainFrame
+corner(titleBar, 14)
+gradient(titleBar, THEME.accent, Color3.fromRGB(60, 50, 120), 90)
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Text = "Auto Code Redeemer"
+titleLabel.TextSize = 17
+titleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.BackgroundTransparency = 1
+titleLabel.Size = UDim2.new(1, -80, 1, 0)
+titleLabel.Position = UDim2.new(0, 16, 0, 0)
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = titleBar
+
+-- Settings gear in title bar
+local settingsBtn = Instance.new("TextButton")
+settingsBtn.Text = "Settings"
+settingsBtn.TextSize = 12
+settingsBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+settingsBtn.Font = Enum.Font.GothamBold
+settingsBtn.Size = UDim2.new(0, 64, 0, 28)
+settingsBtn.Position = UDim2.new(1, -104, 0.5, 0)
+settingsBtn.AnchorPoint = Vector2.new(0, 0.5)
+settingsBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+settingsBtn.BackgroundTransparency = 0.85
+settingsBtn.BorderSizePixel = 0
+settingsBtn.Parent = titleBar
+corner(settingsBtn, 8)
+
+-- Close button
+local closeBtn = Instance.new("TextButton")
+closeBtn.Text = "X"
+closeBtn.TextSize = 16
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.Size = UDim2.new(0, 28, 0, 28)
+closeBtn.Position = UDim2.new(1, -36, 0.5, 0)
+closeBtn.AnchorPoint = Vector2.new(0, 0.5)
+closeBtn.BackgroundColor3 = THEME.danger
+closeBtn.BorderSizePixel = 0
+closeBtn.Parent = titleBar
+corner(closeBtn, 8)
+
+-- Content container
+local content = Instance.new("Frame")
+content.Name = "Content"
+content.Size = UDim2.new(1, 0, 1, -46)
+content.Position = UDim2.new(0, 0, 0, 46)
+content.BackgroundTransparency = 1
+content.Parent = mainFrame
+padding(content, 14, 14, 16, 16)
+layout(content, 10)
+
+-- User label
+local userLabel = makeLabel("Player: " .. player.Name, 13, THEME.textDim)
+userLabel.TextXAlignment = Enum.TextXAlignment.Left
+userLabel.Parent = content
+
+-- Toggle button factory
+local function makeToggleBtn(text)
+	local b = Instance.new("TextButton")
+	b.Text = text
+	b.TextSize = 14
+	b.TextColor3 = THEME.text
+	b.Font = Enum.Font.GothamBold
+	b.Size = UDim2.new(1, 0, 0, 40)
+	b.BackgroundColor3 = THEME.toggleOff
+	b.BorderSizePixel = 0
+	b.AutoButtonColor = true
+	corner(b, 10)
+	stroke(b, THEME.accent, 1, 0.5)
+	return b
+end
+
+local autoDetectBtn = makeToggleBtn("Auto Detect: ON")
+autoDetectBtn.Parent = content
+
+local preReadyBtn = makeToggleBtn("Pre-Ready (word 'code'): ON")
+preReadyBtn.Parent = content
+
+local autoTypeBtn = makeToggleBtn("Auto Type: OFF")
+autoTypeBtn.Parent = content
+
+local autoRedeemBtn = makeToggleBtn("Auto Redeem: OFF")
+autoRedeemBtn.Parent = content
+
+-- Status label
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Text = "Ready"
+statusLabel.TextSize = 13
+statusLabel.TextColor3 = THEME.textFaint
+statusLabel.Font = Enum.Font.GothamBold
+statusLabel.BackgroundTransparency = 1
+statusLabel.Size = UDim2.new(1, 0, 0, 20)
+statusLabel.Parent = content
+
+-- Detected count
+local detectedLabel = Instance.new("TextLabel")
+detectedLabel.Text = "Codes detected: 0"
+detectedLabel.TextSize = 13
+detectedLabel.TextColor3 = THEME.accentLight
+detectedLabel.Font = Enum.Font.GothamBold
+detectedLabel.BackgroundTransparency = 1
+detectedLabel.Size = UDim2.new(1, 0, 0, 20)
+detectedLabel.Parent = content
+
+-- ============================================================
+-- SETTINGS PANEL (Type Speed)
+-- ============================================================
+local settingsFrame = Instance.new("Frame")
+settingsFrame.Name = "SettingsFrame"
+settingsFrame.Size = UDim2.new(0, 300, 0, 280)
+settingsFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+settingsFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+settingsFrame.BackgroundColor3 = THEME.bg
+settingsFrame.BorderSizePixel = 0
+settingsFrame.Visible = false
+settingsFrame.Parent = screenGui
+corner(settingsFrame, 14)
+stroke(settingsFrame, THEME.accent, 1.5, 0.3)
+
+-- Settings title bar
+local settingsTitleBar = Instance.new("Frame")
+settingsTitleBar.Size = UDim2.new(1, 0, 0, 42)
+settingsTitleBar.BackgroundColor3 = THEME.bgLight
+settingsTitleBar.BorderSizePixel = 0
+settingsTitleBar.Parent = settingsFrame
+corner(settingsTitleBar, 14)
+gradient(settingsTitleBar, THEME.accent, Color3.fromRGB(60, 50, 120), 90)
+
+local settingsTitleLabel = Instance.new("TextLabel")
+settingsTitleLabel.Text = "Type Speed"
+settingsTitleLabel.TextSize = 16
+settingsTitleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+settingsTitleLabel.Font = Enum.Font.GothamBold
+settingsTitleLabel.BackgroundTransparency = 1
+settingsTitleLabel.Size = UDim2.new(1, -50, 1, 0)
+settingsTitleLabel.Position = UDim2.new(0, 16, 0, 0)
+settingsTitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+settingsTitleLabel.Parent = settingsTitleBar
+
+local settingsCloseBtn = Instance.new("TextButton")
+settingsCloseBtn.Text = "X"
+settingsCloseBtn.TextSize = 14
+settingsCloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+settingsCloseBtn.Font = Enum.Font.GothamBold
+settingsCloseBtn.Size = UDim2.new(0, 26, 0, 26)
+settingsCloseBtn.Position = UDim2.new(1, -32, 0.5, 0)
+settingsCloseBtn.AnchorPoint = Vector2.new(0, 0.5)
+settingsCloseBtn.BackgroundColor3 = THEME.danger
+settingsCloseBtn.BorderSizePixel = 0
+settingsCloseBtn.Parent = settingsTitleBar
+corner(settingsCloseBtn, 8)
+
+-- Settings content
+local settingsContent = Instance.new("Frame")
+settingsContent.Size = UDim2.new(1, 0, 1, -42)
+settingsContent.Position = UDim2.new(0, 0, 0, 42)
+settingsContent.BackgroundTransparency = 1
+settingsContent.Parent = settingsFrame
+padding(settingsContent, 16, 16, 18, 18)
+layout(settingsContent, 10)
+
+local currentSpeedLabel = makeLabel("Current: 0.2s per char", 14, THEME.accentLight)
+currentSpeedLabel.Parent = settingsContent
+
+local speedButtons = {}
+for _, speed in ipairs(TYPE_SPEEDS) do
+	local btn = Instance.new("TextButton")
+	btn.Text = speed .. "s per char"
+	btn.TextSize = 14
+	btn.TextColor3 = THEME.text
+	btn.Font = Enum.Font.GothamBold
+	btn.Size = UDim2.new(1, 0, 0, 38)
+	btn.BackgroundColor3 = THEME.bgLight
+	btn.BorderSizePixel = 0
+	btn.AutoButtonColor = true
+	corner(btn, 8)
+	stroke(btn, THEME.accent, 1, 0.5)
+	btn.Parent = settingsContent
+	speedButtons[speed] = btn
+end
+
+local speedInfo = makeLabel("Lower = faster typing", 12, THEME.textFaint)
+speedInfo.Parent = settingsContent
+
+-- ============================================================
+-- LOADING OVERLAY
+-- ============================================================
+local loadingOverlay = Instance.new("Frame")
+loadingOverlay.Size = UDim2.new(1, 0, 1, 0)
+loadingOverlay.BackgroundColor3 = THEME.bg
+loadingOverlay.BorderSizePixel = 0
+loadingOverlay.ZIndex = 10
+loadingOverlay.Parent = mainFrame
+corner(loadingOverlay, 14)
+
+local loadingLabel = Instance.new("TextLabel")
+loadingLabel.Text = "Loading..."
+loadingLabel.TextSize = 22
+loadingLabel.TextColor3 = THEME.text
+loadingLabel.Font = Enum.Font.GothamBold
+loadingLabel.BackgroundTransparency = 1
+loadingLabel.Size = UDim2.new(1, 0, 0, 30)
+loadingLabel.Position = UDim2.new(0, 0, 0.35, 0)
+loadingLabel.Parent = loadingOverlay
+
+local loadingUser = Instance.new("TextLabel")
+loadingUser.Text = ""
+loadingUser.TextSize = 16
+loadingUser.TextColor3 = THEME.accentLight
+loadingUser.Font = Enum.Font.GothamBold
+loadingUser.BackgroundTransparency = 1
+loadingUser.Size = UDim2.new(1, 0, 0, 24)
+loadingUser.Position = UDim2.new(0, 0, 0.55, 0)
+loadingUser.Parent = loadingOverlay
+
+task.spawn(function()
+	task.wait(1.5)
+	loadingLabel.Text = "Welcome!"
+	loadingUser.Text = player.Name
+	task.wait(1.2)
+	loadingOverlay.Visible = false
+end)
+
+-- ============================================================
+-- FLOATING TOGGLE BUTTON
+-- ============================================================
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Text = "Menu"
+toggleBtn.TextSize = 14
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.Size = UDim2.new(0, 70, 0, 46)
+toggleBtn.AnchorPoint = Vector2.new(0.5, 0.5)
+toggleBtn.Position = UDim2.new(1, -70, 1, -120)
+toggleBtn.BackgroundColor3 = THEME.accent
+toggleBtn.BorderSizePixel = 0
+toggleBtn.Parent = screenGui
+corner(toggleBtn, 12)
+stroke(toggleBtn, THEME.accentLight, 2, 0)
+
+-- ============================================================
+-- ANIMATIONS
+-- ============================================================
+local startSize = mainFrame.Size
+mainFrame.Size = UDim2.new(0, 0, 0, 0)
+mainFrame.BackgroundTransparency = 1
+TweenService:Create(mainFrame, TweenInfo.new(0.5, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+	Size = startSize, BackgroundTransparency = 0,
+}):Play()
+
+task.spawn(function()
+	while true do
+		TweenService:Create(toggleBtn, TweenInfo.new(1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, 0, true), {
+			Size = UDim2.new(0, 76, 0, 50),
+		}):Play()
+		task.wait(1)
+		TweenService:Create(toggleBtn, TweenInfo.new(1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, 0, true), {
+			Size = UDim2.new(0, 70, 0, 46),
+		}):Play()
+		task.wait(1)
+	end
+end)
+
+-- ============================================================
+-- DRAG LOGIC
+-- ============================================================
+local function makeDraggable(dragBar, frame)
+	local dragging = false
+	local offset = Vector2.new(0, 0)
+	dragBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			-- Account for AnchorPoint so the frame doesn't jump when grabbed
+			local anchorPos = frame.AbsolutePosition + (frame.AbsoluteSize * frame.AnchorPoint)
+			offset = Vector2.new(input.Position.X, input.Position.Y) - anchorPos
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local pos = Vector2.new(input.Position.X, input.Position.Y) - offset
+			frame.Position = UDim2.new(0, pos.X, 0, pos.Y)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+end
+
+makeDraggable(titleBar, mainFrame)
+makeDraggable(settingsTitleBar, settingsFrame)
+
+-- Floating button drag
+local toggleDragging = false
+local toggleOffset = Vector2.new(0, 0)
+toggleBtn.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		toggleDragging = true
+		local anchorPos = toggleBtn.AbsolutePosition + (toggleBtn.AbsoluteSize * toggleBtn.AnchorPoint)
+		toggleOffset = Vector2.new(input.Position.X, input.Position.Y) - anchorPos
+	end
+end)
+UserInputService.InputChanged:Connect(function(input)
+	if toggleDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		local pos = Vector2.new(input.Position.X, input.Position.Y) - toggleOffset
+		toggleBtn.Position = UDim2.new(0, pos.X, 0, pos.Y)
+	end
+end)
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		toggleDragging = false
+	end
+end)
+
+-- ============================================================
+-- STATUS & COUNTER
+-- ============================================================
+local function flashStatus(text, color)
+	statusLabel.Text = text
+	statusLabel.TextColor3 = color or THEME.text
+	TweenService:Create(statusLabel, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		TextTransparency = 0,
+	}):Play()
+	task.delay(1.5, function()
+		TweenService:Create(statusLabel, TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut), {
+			TextTransparency = 0.4,
+		}):Play()
+	end)
+end
+
+local function updateCount()
+	detectedLabel.Text = "Codes detected: " .. #CODES
+end
+
+-- ============================================================
+-- ANNOUNCEMENT DETECTION
+-- Pre-readies when it sees the word "code" anywhere on screen.
+-- Extracts the code word(s) after "use code", "new code", "code:", etc.
+-- ============================================================
+-- Only match specific announcement phrases, NOT bare 'code' substring
+local CODE_PATTERNS = {
+	"use code[:%s]+([%w_]+ [%w_]+ [%w_]+)",
+	"use code[:%s]+([%w_]+ [%w_]+)",
+	"use code[:%s]+([%w_]+)",
+	"new code[:%s]+([%w_]+ [%w_]+ [%w_]+)",
+	"new code[:%s]+([%w_]+ [%w_]+)",
+	"new code[:%s]+([%w_]+)",
+	"redeem code[:%s]+([%w_]+ [%w_]+ [%w_]+)",
+	"redeem code[:%s]+([%w_]+ [%w_]+)",
+	"redeem code[:%s]+([%w_]+)",
+	"code[:%s]+([%w_]+ [%w_]+ [%w_]+)",
+	"code[:%s]+([%w_]+ [%w_]+)",
+	"code[:%s]+([%w_]+)",
+}
+
+local scannedTexts = {}
+
+local function extractCode(text)
+	if typeof(text) ~= "string" or #text == 0 then return nil end
+	local lower = text:lower()
+	
+	-- MUST contain an announcement phrase to even try extraction
+	local hasPhrase = lower:find("use code") or lower:find("new code") or lower:find("redeem code") or lower:find("code:")
+	if not hasPhrase then return nil end
+	
+	for _, pattern in ipairs(CODE_PATTERNS) do
+		local match = lower:match(pattern)
+		if match then
+			match = match:match("^%s*(.-)%s*$")
+			if #match >= 2 and not BLACKLIST[match:lower()] then
+				return match
+			end
+		end
+	end
+	return nil
+end
+
+local function processText(text)
+	if not text or #text == 0 or scannedTexts[text] then return end
+	scannedTexts[text] = true
+	local code = extractCode(text)
+	if code and addCode(code) then
+		flashStatus("Detected: " .. code, THEME.accentLight)
+		updateCount()
+	end
+end
+
+local function scanAll()
+	for _, d in ipairs(playerGui:GetDescendants()) do
+		if d:IsA("TextLabel") or d:IsA("TextButton") then
+			if not d:IsDescendantOf(screenGui) then
+				processText(d.Text)
+			end
+		end
+	end
+end
+
+playerGui.DescendantAdded:Connect(function(d)
+	if not autoDetect then return end
+	if d:IsA("TextLabel") or d:IsA("TextButton") then
+		if d:IsDescendantOf(screenGui) then return end
+		task.wait(0.15)
+		processText(d.Text)
+	end
+end)
+
+task.spawn(function()
+	while true do
+		if autoDetect then scanAll() end
+		task.wait(1)
+	end
+end)
+
+-- ============================================================
+-- TYPE & REDEEM
+-- ============================================================
+local function getGameTextBox()
+	local codesGui = playerGui:FindFirstChild("Codes")
+	if not codesGui then return nil end
+	local inner = codesGui:FindFirstChild("Codes")
+	if not inner then return nil end
+	local codeRedeem = inner:FindFirstChild("CodeRedeem")
+	return codeRedeem and codeRedeem:FindFirstChild("TextBox") or nil
+end
+
+local typing = false
+local function typeCode(code)
+	if typing then return end
+	typing = true
+	local tb = getGameTextBox()
+	if tb then
+		tb.Text = ""
+		for i = 1, #code do
+			tb.Text = tb.Text .. code:sub(i, i)
+			task.wait(typeSpeed)
+		end
+	end
+	typing = false
+end
+
+local redeeming = false
+local function redeemCode(code)
+	if redeeming then return end
+	if not redeemRemote then
+		flashStatus("No redeem remote loaded", THEME.danger)
+		return
+	end
+	redeeming = true
+	if autoType then typeCode(code) end
+	flashStatus("Redeeming: " .. code, THEME.warning)
+	local ok, result, msg = pcall(function() return redeemRemote:InvokeServer(code) end)
+	if ok then
+		if result then
+			flashStatus("Redeemed: " .. code, THEME.success)
+		else
+			flashStatus("Failed: " .. (typeof(msg) == "string" and msg or "Unknown"), THEME.danger)
+		end
+	else
+		flashStatus("Error redeeming", THEME.danger)
+	end
+	task.wait(0.5)
+	redeeming = false
+end
+
+task.spawn(function()
+	while true do
+		if autoRedeem and #CODES > 0 then
+			for _, code in ipairs(CODES) do
+				if autoRedeem and typeof(code) == "string" and #code > 0 then
+					redeemCode(code)
+					task.wait(1)
+				end
+			end
+		end
+		task.wait(0.5)
+	end
+end)
+
+-- ============================================================
+-- TOGGLE HANDLERS
+-- ============================================================
+local function animateToggle(btn, on)
+	TweenService:Create(btn, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		BackgroundColor3 = on and THEME.toggleOn or THEME.toggleOff,
+	}):Play()
+end
+
+autoDetectBtn.Activated:Connect(function()
+	autoDetect = not autoDetect
+	autoDetectBtn.Text = "Auto Detect: " .. (autoDetect and "ON" or "OFF")
+	animateToggle(autoDetectBtn, autoDetect)
+end)
+
+preReadyBtn.Activated:Connect(function()
+	preReady = not preReady
+	preReadyBtn.Text = "Pre-Ready (word 'code'): " .. (preReady and "ON" or "OFF")
+	animateToggle(preReadyBtn, preReady)
+end)
+
+autoTypeBtn.Activated:Connect(function()
+	autoType = not autoType
+	autoTypeBtn.Text = "Auto Type: " .. (autoType and "ON" or "OFF")
+	animateToggle(autoTypeBtn, autoType)
+end)
+
+autoRedeemBtn.Activated:Connect(function()
+	autoRedeem = not autoRedeem
+	autoRedeemBtn.Text = "Auto Redeem: " .. (autoRedeem and "ON" or "OFF")
+	animateToggle(autoRedeemBtn, autoRedeem)
+end)
+
+-- Speed buttons
+local function updateSpeedColors()
+	for speed, btn in pairs(speedButtons) do
+		if speed == typeSpeed then
+			TweenService:Create(btn, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+				BackgroundColor3 = THEME.toggleOn,
+				TextColor3 = Color3.fromRGB(255, 255, 255),
+			}):Play()
+		else
+			TweenService:Create(btn, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+				BackgroundColor3 = THEME.bgLight,
+				TextColor3 = THEME.text,
+			}):Play()
+		end
+	end
+end
+
+for speed, btn in pairs(speedButtons) do
+	btn.Activated:Connect(function()
+		typeSpeed = speed
+		currentSpeedLabel.Text = "Current: " .. speed .. "s per char"
+		updateSpeedColors()
+	end)
+end
+updateSpeedColors()
+
+-- ============================================================
+-- VISIBILITY
+-- ============================================================
+toggleBtn.Activated:Connect(function()
+	mainFrame.Visible = not mainFrame.Visible
+end)
+
+closeBtn.Activated:Connect(function()
+	mainFrame.Visible = false
+end)
+
+settingsBtn.Activated:Connect(function()
+	settingsFrame.Visible = not settingsFrame.Visible
+	if settingsFrame.Visible then
+		local s = settingsFrame.Size
+		settingsFrame.Size = UDim2.new(0, 0, 0, 0)
+		TweenService:Create(settingsFrame, TweenInfo.new(0.4, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+			Size = s,
+		}):Play()
+	end
+end)
+
+settingsCloseBtn.Activated:Connect(function()
+	settingsFrame.Visible = false
+end)
+
+-- ============================================================
+-- FLY GUI & LOGIC
+-- ============================================================
+local RunService = game:GetService("RunService")
+
+local flyFrame = Instance.new("Frame")
+flyFrame.Name = "FlyFrame"
+flyFrame.Size = UDim2.new(0, 300, 0, 290)
+flyFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+flyFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+flyFrame.BackgroundColor3 = THEME.bg
+flyFrame.BorderSizePixel = 0
+flyFrame.Visible = false
+flyFrame.Parent = screenGui
+corner(flyFrame, 14)
+stroke(flyFrame, THEME.accent, 1.5, 0.3)
+
+local flyTitleBar = Instance.new("Frame")
+flyTitleBar.Size = UDim2.new(1, 0, 0, 42)
+flyTitleBar.BackgroundColor3 = THEME.bgLight
+flyTitleBar.BorderSizePixel = 0
+flyTitleBar.Parent = flyFrame
+corner(flyTitleBar, 14)
+gradient(flyTitleBar, THEME.accent, Color3.fromRGB(60, 50, 120), 90)
+
+local flyTitleLabel = Instance.new("TextLabel")
+flyTitleLabel.Text = "Fly Mode"
+flyTitleLabel.TextSize = 16
+flyTitleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+flyTitleLabel.Font = Enum.Font.GothamBold
+flyTitleLabel.BackgroundTransparency = 1
+flyTitleLabel.Size = UDim2.new(1, -50, 1, 0)
+flyTitleLabel.Position = UDim2.new(0, 16, 0, 0)
+flyTitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+flyTitleLabel.Parent = flyTitleBar
+
+local flyCloseBtn = Instance.new("TextButton")
+flyCloseBtn.Text = "X"
+flyCloseBtn.TextSize = 14
+flyCloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+flyCloseBtn.Font = Enum.Font.GothamBold
+flyCloseBtn.Size = UDim2.new(0, 26, 0, 26)
+flyCloseBtn.Position = UDim2.new(1, -32, 0.5, 0)
+flyCloseBtn.AnchorPoint = Vector2.new(0, 0.5)
+flyCloseBtn.BackgroundColor3 = THEME.danger
+flyCloseBtn.BorderSizePixel = 0
+flyCloseBtn.Parent = flyTitleBar
+corner(flyCloseBtn, 8)
+
+local flyContent = Instance.new("Frame")
+flyContent.Size = UDim2.new(1, 0, 1, -42)
+flyContent.Position = UDim2.new(0, 0, 0, 42)
+flyContent.BackgroundTransparency = 1
+flyContent.Parent = flyFrame
+padding(flyContent, 16, 16, 18, 18)
+layout(flyContent, 10)
+
+local flyInfo = makeLabel("Body stays in place. You fly as a part.", 12, THEME.textFaint)
+flyInfo.Parent = flyContent
+
+local flyToggleBtn = makeToggleBtn("Fly: OFF")
+flyToggleBtn.Parent = flyContent
+
+local flySpeedLabel = makeLabel("Speed: 50", 13, THEME.accentLight)
+flySpeedLabel.Parent = flyContent
+
+local flySpeedUpBtn = makeButton("+ Speed")
+flySpeedUpBtn.Parent = flyContent
+
+local flySpeedDownBtn = makeButton("- Speed")
+flySpeedDownBtn.Parent = flyContent
+
+makeDraggable(flyTitleBar, flyFrame)
+
+-- Fly state — ghost part approach: body stays in place, you fly as a separate part
+local flying = false
+local flySpeed = 50
+local ghostPart = nil
+local ghostBV = nil
+local ghostBG = nil
+
+local savedCamSubject = nil
+
+local function startFly()
+	local char = player.Character
+	if not char then return end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+	local humanoid = char:FindFirstChildOfClass("Humanoid")
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	
+	-- Freeze the body completely so it does NOT move
+	if humanoid then
+		humanoid.WalkSpeed = 0
+		humanoid.JumpPower = 0
+		humanoid.JumpHeight = 0
+	end
+	if hrp then
+		hrp.Anchored = true
+	end
+	
+	-- Create a ghost flying part (client-side only, not replicated to server)
+	ghostPart = Instance.new("Part")
+	ghostPart.Name = "GhostFlyPart"
+	ghostPart.Size = Vector3.new(2, 2, 2)
+	ghostPart.Color = Color3.fromRGB(88, 101, 242)
+	ghostPart.Material = Enum.Material.ForceField
+	ghostPart.Transparency = 0.3
+	ghostPart.Anchored = false
+	ghostPart.CanCollide = false
+	ghostPart.CFrame = hrp.CFrame + Vector3.new(0, 5, 0)
+	ghostPart.Parent = workspace
+	
+	-- BodyVelocity for movement
+	ghostBV = Instance.new("BodyVelocity")
+	ghostBV.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+	ghostBV.Velocity = Vector3.new(0, 0, 0)
+	ghostBV.Parent = ghostPart
+	
+	-- BodyGyro for rotation
+	ghostBG = Instance.new("BodyGyro")
+	ghostBG.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
+	ghostBG.P = 1e4
+	ghostBG.CFrame = cam.CFrame
+	ghostBG.Parent = ghostPart
+	
+	-- Make camera follow the ghost part
+	savedCamSubject = cam.CameraSubject
+	cam.CameraSubject = ghostPart
+	
+end
+
+local function stopFly()
+	-- Destroy ghost part and movers
+	if ghostBV then ghostBV:Destroy() ghostBV = nil end
+	if ghostBG then ghostBG:Destroy() ghostBG = nil end
+	if ghostPart then ghostPart:Destroy() ghostPart = nil end
+	
+	-- Restore camera to original subject
+	local cam = workspace.CurrentCamera
+	if cam and savedCamSubject then
+		cam.CameraSubject = savedCamSubject
+		savedCamSubject = nil
+	end
+	
+	-- Unfreeze the body
+	local char = player.Character
+	if char then
+		local hrp = char:FindFirstChild("HumanoidRootPart")
+		local humanoid = char:FindFirstChildOfClass("Humanoid")
+		if hrp then hrp.Anchored = false end
+		if humanoid then
+			humanoid.WalkSpeed = 16
+			humanoid.JumpPower = 50
+			humanoid.JumpHeight = 7.2
+		end
+	end
+end
+
+local function updateFly()
+	if not flying or not ghostPart or not ghostBV then return end
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	
+	local dir = Vector3.new(0, 0, 0)
+	if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir = dir + cam.CFrame.LookVector end
+	if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir = dir - cam.CFrame.LookVector end
+	if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir = dir - cam.CFrame.RightVector end
+	if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir = dir + cam.CFrame.RightVector end
+	if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir = dir + Vector3.new(0, 1, 0) end
+	if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then dir = dir - Vector3.new(0, 1, 0) end
+	
+	if dir.Magnitude > 0 then
+		dir = dir.Unit * flySpeed
+	end
+	ghostBV.Velocity = dir
+	ghostBG.CFrame = cam.CFrame
+end
+
+RunService.RenderStepped:Connect(updateFly)
+
+flyToggleBtn.Activated:Connect(function()
+	flying = not flying
+	flyToggleBtn.Text = "Fly: " .. (flying and "ON" or "OFF")
+	animateToggle(flyToggleBtn, flying)
+	if flying then
+		startFly()
+	else
+		stopFly()
+	end
+end)
+
+flySpeedUpBtn.Activated:Connect(function()
+	flySpeed = flySpeed + 10
+	flySpeedLabel.Text = "Speed: " .. flySpeed
+end)
+
+flySpeedDownBtn.Activated:Connect(function()
+	flySpeed = math.max(10, flySpeed - 10)
+	flySpeedLabel.Text = "Speed: " .. flySpeed
+end)
+
+flyCloseBtn.Activated:Connect(function()
+	flyFrame.Visible = false
+end)
+
+-- Add Fly button to main panel
+local flyOpenBtn = makeButton("Open Fly Menu")
+flyOpenBtn.Parent = content
+
+flyOpenBtn.Activated:Connect(function()
+	flyFrame.Visible = not flyFrame.Visible
+	if flyFrame.Visible then
+		local s = flyFrame.Size
+		flyFrame.Size = UDim2.new(0, 0, 0, 0)
+		TweenService:Create(flyFrame, TweenInfo.new(0.4, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+			Size = s,
+		}):Play()
+	end
+end)
+
+-- Stop fly on death/respawn
+player.CharacterAdded:Connect(function()
+	if flying then
+		stopFly()
+	end
+	flying = false
+	flyToggleBtn.Text = "Fly: OFF"
+	animateToggle(flyToggleBtn, false)
+end)
+
+-- ============================================================
+-- INIT
+-- ============================================================
+updateCount()
+print("[AutoRedeemer] v4 loaded — Detect: " .. (autoDetect and "ON" or "OFF") .. ", Speed: " .. typeSpeed .. "s, Fly: ready")
